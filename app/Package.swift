@@ -18,5 +18,12 @@ let package = Package(
                 .swiftLanguageMode(.v5),
             ]
         ),
+        .testTarget(
+            name: "M4BrightTests",
+            dependencies: ["M4Bright"],
+            path: "Tests/M4BrightTests",
+            resources: [.copy("Fixtures")],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
     ]
 )

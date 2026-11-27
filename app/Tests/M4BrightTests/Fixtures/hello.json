@@ -1,0 +1,17 @@
+{
+ "version": "0.1.0",
+ "ram_gb": 16.0,
+ "window_seconds": 10.0,
+ "engines": {
+  "resemble": {
+   "installed": true,
+   "downloaded": true,
+   "download_mb": 710
+  },
+  "clearvoice": {
+   "installed": true,
+   "downloaded": true,
+   "download_mb": 660
+  }
+ }
+}

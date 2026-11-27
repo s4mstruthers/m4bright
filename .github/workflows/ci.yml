@@ -29,3 +29,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build the SwiftUI app
         run: swift build -c release --package-path app
+      - name: Test the app (protocol decoding against real worker replies)
+        run: swift test --package-path app

@@ -1,0 +1,39 @@
+{
+ "output": "/tmp/fixture/o.m4b",
+ "duration": 6.013968,
+ "chapters": 3,
+ "compliance": {
+  "preset": "acx",
+  "checks": [
+   {
+    "name": "RMS level",
+    "value": -19.097531,
+    "unit": "dB",
+    "requirement": "-23 to -18 dB",
+    "passed": true
+   },
+   {
+    "name": "Peak level",
+    "value": -10.6,
+    "unit": "dBTP",
+    "requirement": "at most -3 dB",
+    "passed": true
+   },
+   {
+    "name": "Noise floor",
+    "value": -19.207183837890625,
+    "unit": "dB",
+    "requirement": "at most -60 dB",
+    "passed": false
+   }
+  ],
+  "loudness": {
+   "integrated_lufs": -20.0,
+   "loudness_range_lu": 0.0,
+   "true_peak_dbtp": -10.6,
+   "rms_dbfs": -19.097531,
+   "peak_dbfs": -10.725201
+  },
+  "noise_floor": -19.207183837890625
+ }
+}
