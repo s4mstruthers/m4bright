@@ -14,6 +14,9 @@ from pathlib import Path
 
 from m4bright.utils import ffmpeg
 
+#: Seconds to wait for ffprobe before assuming macOS is blocking the file.
+PROBE_TIMEOUT_S = 90
+
 
 @dataclass(frozen=True)
 class Chapter:
@@ -47,6 +50,9 @@ class AudioStream:
         sample_rate: Samples per second.
         channels: Channel count (1 = mono, 2 = stereo).
         bit_rate: Bits per second, or None if the container does not say.
+        start_time: Where the stream starts on the file's timeline, in
+            seconds. Usually 0, but some encoders start audio a little later
+            (e.g. 0.05 s) and chapter times are on that same timeline.
     """
 
     index: int
@@ -54,6 +60,7 @@ class AudioStream:
     sample_rate: int
     channels: int
     bit_rate: int | None
+    start_time: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -91,6 +98,9 @@ class BookInfo:
         audio: The primary audio stream.
         chapters: Chapter markers, sorted by start time (may be empty).
         cover: The embedded cover picture, if any.
+        start_time: Container start time in seconds (``duration`` is
+            measured from here, so the timeline ends at
+            ``start_time + duration``).
     """
 
     path: Path
@@ -101,6 +111,7 @@ class BookInfo:
     audio: AudioStream
     chapters: list[Chapter] = field(default_factory=list)
     cover: CoverArt | None = None
+    start_time: float = 0.0
 
     @property
     def audio_bit_rate(self) -> int | None:
@@ -132,6 +143,7 @@ def probe(path: str | Path) -> BookInfo:
     Raises:
         FileNotFoundError: If ``path`` does not exist.
         ValueError: If the file contains no audio stream.
+        TimeoutError: If the file cannot be read in time (e.g. iCloud Drive).
         m4bright.utils.ffmpeg.FFmpegError: If ffprobe cannot read the file.
     """
     path = Path(path)
@@ -145,7 +157,16 @@ def probe(path: str | Path) -> BookInfo:
         "-show_format", "-show_streams", "-show_chapters",
         str(path),
     ]
-    data = json.loads(ffmpeg.run(cmd).stdout)
+    try:
+        # Reading the header takes milliseconds; a long wait means macOS is
+        # holding the file (typically iCloud Drive syncing or evicting it).
+        data = json.loads(ffmpeg.run(cmd, timeout=PROBE_TIMEOUT_S).stdout)
+    except TimeoutError:
+        raise TimeoutError(
+            f"macOS did not let ffprobe read {path.name} within {PROBE_TIMEOUT_S} s. If the file is in "
+            "iCloud Drive, it may be syncing or not downloaded: open it in Finder, wait for the download "
+            "to finish, and try again."
+        ) from None
     fmt = data.get("format", {})
     streams = data.get("streams", [])
 
@@ -161,6 +182,7 @@ def probe(path: str | Path) -> BookInfo:
         sample_rate=int(a["sample_rate"]),
         channels=int(a["channels"]),
         bit_rate=_to_int(a.get("bit_rate")),
+        start_time=float(a.get("start_time") or 0.0),
     )
 
     cover = None
@@ -197,4 +219,5 @@ def probe(path: str | Path) -> BookInfo:
         audio=audio,
         chapters=chapters,
         cover=cover,
+        start_time=float(fmt.get("start_time") or 0.0),
     )

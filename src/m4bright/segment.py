@@ -273,6 +273,7 @@ def enhance_span(
     overlap: int,
     curve: CrossfadeCurve = "equal_gain",
     on_window: Callable[[int, int], None] | None = None,
+    origin: int = 0,
 ) -> Iterator[np.ndarray]:
     """Enhance one span window by window, yielding stitched output blocks.
 
@@ -291,6 +292,9 @@ def enhance_span(
         overlap: Overlap length in samples.
         curve: Crossfade curve (see :func:`crossfade_curves`).
         on_window: Optional progress callback ``(done, total)`` per window.
+        origin: Absolute book position of ``audio[0]``. When ``audio`` holds
+            only one chapter, this keeps rate conversion anchored to absolute
+            positions, so chapters processed separately still join exactly.
 
     Yields:
         float32 blocks of enhanced audio, in order.
@@ -312,8 +316,8 @@ def enhance_span(
             raise RuntimeError(f"Engine changed its output rate ({out_rate} -> {rate} Hz)")
 
         # Where this window sits in the output, from absolute positions.
-        o_start = scale_position(w.start, sample_rate, out_rate)
-        o_end = scale_position(w.end, sample_rate, out_rate)
+        o_start = scale_position(origin + w.start, sample_rate, out_rate)
+        o_end = scale_position(origin + w.end, sample_rate, out_rate)
         y = fit_length(np.asarray(result, dtype=np.float32).reshape(-1), o_end - o_start).copy()
 
         if carry is not None:
@@ -324,7 +328,7 @@ def enhance_span(
 
         if k + 1 < len(windows):
             # Hold back the part of this window that the next one overlaps.
-            next_start = scale_position(windows[k + 1].start, sample_rate, out_rate)
+            next_start = scale_position(origin + windows[k + 1].start, sample_rate, out_rate)
             keep = next_start - o_start
             block, carry = y[:keep], y[keep:]
         else:
@@ -335,5 +339,6 @@ def enhance_span(
             on_window(k + 1, len(windows))
 
     if out_rate is not None:
-        expected = scale_position(span.end, sample_rate, out_rate) - scale_position(span.start, sample_rate, out_rate)
+        expected = (scale_position(origin + span.end, sample_rate, out_rate)
+                    - scale_position(origin + span.start, sample_rate, out_rate))
         assert emitted == expected, f"stitched {emitted} samples, expected {expected}"

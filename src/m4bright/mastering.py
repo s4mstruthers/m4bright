@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 from m4bright.utils import ffmpeg
 
 
@@ -121,3 +123,77 @@ def measure_loudness(path: str | Path, *, start: float | None = None, duration: 
     args += ["-i", str(path), "-vn", "-sn", "-dn", "-af", loudness_filter(), "-f", "null", "-"]
     proc = ffmpeg.run(ffmpeg.ffmpeg_cmd(*args))
     return parse_loudness_log(proc.stderr.decode("utf-8", "replace"))
+
+
+# --------------------------------------------------------------------------
+# Treble (high-frequency) control
+# --------------------------------------------------------------------------
+
+#: Treble settings accepted by :func:`treble_filters`.
+TREBLE_CHOICES = ("full", "soft", "off")
+
+
+def estimate_bandwidth(audio: np.ndarray, sample_rate: int, *, floor_db: float = 45.0) -> float:
+    """Estimate the highest frequency that carries real content in a recording.
+
+    Low-bit-rate AAC/MP3 encoders discard everything above a cut-off (often
+    10-16 kHz). Generative enhancement fills that empty band with invented
+    "air", which can sound trebly. Knowing the original cut-off lets
+    ``--treble off`` remove exactly the invented part.
+
+    Method: average the power spectrum over the excerpt (Hann-windowed
+    frames, 50% overlap), smooth it over 200 Hz, and return the highest
+    frequency still within ``floor_db`` of the strongest region.
+
+    Args:
+        audio: Mono samples of the *original* recording (tens of seconds).
+        sample_rate: Their sample rate.
+        floor_db: How far below the peak counts as "no content".
+
+    Returns:
+        The estimated bandwidth in Hz (at most the Nyquist frequency).
+    """
+    n = 4096
+    x = np.asarray(audio, dtype=np.float32)
+    if x.shape[0] < n:
+        return sample_rate / 2
+    frames = np.lib.stride_tricks.sliding_window_view(x, n)[:: n // 2]
+    psd = (np.abs(np.fft.rfft(frames * np.hanning(n).astype(np.float32), axis=1)) ** 2).mean(axis=0)
+    freqs = np.fft.rfftfreq(n, 1 / sample_rate)
+    smooth = max(1, int(200 / (sample_rate / n)))
+    psd = np.convolve(psd, np.ones(smooth) / smooth, mode="same")
+    level = 10 * np.log10(psd + 1e-20)
+    above = np.nonzero(level >= level.max() - floor_db)[0]
+    return float(freqs[above[-1]]) if above.size else sample_rate / 2
+
+
+def treble_filters(choice: str, bandwidth: float | None = None) -> list[str]:
+    """ffmpeg filters implementing a ``--treble`` choice.
+
+    * ``full``: the model's output unchanged.
+    * ``soft``: a gentle high-shelf, -10 dB from ~9.5 kHz, which tames
+      invented sibilance and "air" while keeping some extra clarity.
+    * ``off``: a 24 dB/octave low-pass at the original recording's
+      bandwidth, which removes the invented band entirely.
+
+    Args:
+        choice: One of :data:`TREBLE_CHOICES`.
+        bandwidth: Original bandwidth in Hz (required for ``"off"``).
+
+    Returns:
+        A list of ffmpeg audio filter strings (possibly empty).
+
+    Raises:
+        ValueError: For an unknown choice or a missing bandwidth.
+    """
+    if choice == "full":
+        return []
+    if choice == "soft":
+        return ["treble=g=-10:f=9500:t=o:w=1"]
+    if choice == "off":
+        if bandwidth is None:
+            raise ValueError("treble 'off' needs the original bandwidth")
+        # Two cascaded 2nd-order Butterworth low-passes: 24 dB/octave.
+        f = round(bandwidth)
+        return [f"lowpass=f={f}:p=2", f"lowpass=f={f}:p=2"]
+    raise ValueError(f"Unknown treble setting {choice!r}; choose from {', '.join(TREBLE_CHOICES)}")

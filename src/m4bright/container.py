@@ -603,3 +603,203 @@ def encode(
             raise
     if proc.returncode != 0:
         raise ffmpeg.FFmpegError(cmd, proc.returncode, log_file.read_text("utf-8", "replace"))
+
+
+def extract_excerpt_wav(book: BookInfo, dest: Path, start: float, duration: float) -> None:
+    """Write an untouched excerpt of the original audio as a WAV file.
+
+    Used as the "before" half of a preview, so it keeps the original sample
+    rate and channel layout (no downmix, no resampling).
+
+    Args:
+        book: Probe result for the source.
+        dest: Output ``.wav`` path.
+        start: Excerpt start in seconds.
+        duration: Excerpt length in seconds.
+
+    Raises:
+        m4bright.utils.ffmpeg.FFmpegError: If ffmpeg fails.
+    """
+    ffmpeg.run(ffmpeg.ffmpeg_cmd(
+        "-ss", f"{start:.6f}", "-t", f"{duration:.6f}", "-i", str(book.path),
+        "-map", f"0:{book.audio.index}", "-map_metadata", "-1",
+        "-c:a", "pcm_f32le", "-f", "wav", str(dest),
+    ))
+
+
+def write_audio(
+    blocks: Iterable[np.ndarray], sample_rate: int, dest: Path, codec: str = "pcm_f32le",
+    filters: Iterable[str] = (),
+) -> int:
+    """Stream mono float32 blocks into an audio file via ffmpeg.
+
+    Args:
+        blocks: Audio blocks, in order.
+        sample_rate: Their sample rate.
+        dest: Output path; the extension picks the container.
+        codec: ``"pcm_f32le"`` (32-bit float WAV) or ``"wavpack"`` (lossless,
+            bit-exact float32, ~70% of the raw size; used for chapter caches).
+        filters: Optional ffmpeg audio filters to apply while writing.
+
+    Returns:
+        The number of samples written.
+
+    Raises:
+        m4bright.utils.ffmpeg.FFmpegError: If ffmpeg fails.
+    """
+    import tempfile
+
+    filters = list(filters)
+    cmd = ffmpeg.ffmpeg_cmd("-f", "f32le", "-ar", str(sample_rate), "-ac", "1", "-i", "pipe:0",
+                            *(["-af", ",".join(filters)] if filters else []), "-c:a", codec, str(dest))
+    total = 0
+    # stderr goes to a temp file so a full pipe can never deadlock us while
+    # we are writing to stdin.
+    with tempfile.TemporaryFile() as log_file:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=log_file)
+        try:
+            assert proc.stdin is not None
+            for block in blocks:
+                proc.stdin.write(np.ascontiguousarray(block, dtype="<f4").tobytes())
+                total += len(block)
+            proc.stdin.close()
+            proc.wait()
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+        if proc.returncode != 0:
+            log_file.seek(0)
+            raise ffmpeg.FFmpegError(cmd, proc.returncode, log_file.read().decode("utf-8", "replace"))
+    return total
+
+
+def write_wav(blocks: Iterable[np.ndarray], sample_rate: int, dest: Path) -> int:
+    """Stream mono float32 blocks into a 32-bit float WAV file (see :func:`write_audio`)."""
+    return write_audio(blocks, sample_rate, dest, "pcm_f32le")
+
+
+def read_audio(path: Path, sample_rate: int, block_samples: int = 1 << 20) -> Iterator[np.ndarray]:
+    """Decode an audio file to mono float32 and yield it in blocks.
+
+    Args:
+        path: The file (e.g. a WavPack chapter cache).
+        sample_rate: Rate to decode at (the file's own rate for caches).
+        block_samples: Samples per yielded block.
+
+    Yields:
+        float32 arrays of up to ``block_samples`` samples.
+
+    Raises:
+        m4bright.utils.ffmpeg.FFmpegError: If ffmpeg fails.
+    """
+    import tempfile
+
+    cmd = ffmpeg.ffmpeg_cmd("-i", str(path), "-ac", "1", "-ar", str(sample_rate), "-f", "f32le", "pipe:1")
+    with tempfile.TemporaryFile() as log_file:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log_file, stdin=subprocess.DEVNULL)
+        assert proc.stdout is not None
+        try:
+            while chunk := proc.stdout.read(block_samples * BYTES_PER_SAMPLE):
+                yield np.frombuffer(chunk, dtype="<f4")
+            proc.wait()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        if proc.returncode != 0:
+            log_file.seek(0)
+            raise ffmpeg.FFmpegError(cmd, proc.returncode, log_file.read().decode("utf-8", "replace"))
+
+
+class SequentialDecoder:
+    """Decode a file's audio once, from the start, handing out exact sample counts.
+
+    ffmpeg's seeking in AAC/MP4 streams is *not* sample-accurate (it lands
+    hundreds of samples off, by a varying amount), so chapters must not be
+    decoded by seeking to them. Instead a single ffmpeg process decodes the
+    whole stream in order (mono, at the working rate) and the pipeline reads
+    exactly each chapter's samples, discarding chapters it does not need.
+    Decoding runs at roughly 2000x real time, so discarding costs nothing.
+
+    The stream is padded with silence at the end (``apad``) so that reads up
+    to the container's stated duration always succeed, even when the audio
+    stream ends a few milliseconds early. Positions are on the *file's*
+    timeline (see ``offset``), which is the timeline chapter times use.
+
+    Use as a context manager::
+
+        with SequentialDecoder(book, 44100) as dec:
+            dec.skip(n0)
+            dec.read_to_file(n1, path)
+    """
+
+    def __init__(self, book: BookInfo, sample_rate: int, offset: int = 0) -> None:
+        """Prepare (but do not start) the decoder.
+
+        Args:
+            book: Probe result for the source.
+            sample_rate: Working sample rate.
+            offset: Where decoded sample 0 sits on the file's timeline, in
+                samples. Positive: the stream starts late, so the timeline
+                begins with that much silence. Negative: the stream starts
+                early, so that many decoded samples are dropped.
+        """
+        self._lead = max(offset, 0)
+        self._drop = max(-offset, 0)
+        filters = [f for f in (downmix_filter(book.audio.channels),) if f]
+        if sample_rate != book.audio.sample_rate:
+            filters.append(f"aresample={sample_rate}")
+        filters.append("apad")  # endless silence after the real audio
+        self._cmd = ffmpeg.ffmpeg_cmd(
+            "-i", str(book.path), "-map", f"0:{book.audio.index}", "-af", ",".join(filters),
+            "-ac", "1", "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1",
+        )
+        self._proc: subprocess.Popen[bytes] | None = None
+        self.position = 0  #: samples handed out so far
+
+    def __enter__(self) -> SequentialDecoder:
+        self._proc = subprocess.Popen(self._cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                      stdin=subprocess.DEVNULL)
+        if self._drop:
+            self._read_bytes(self._drop * BYTES_PER_SAMPLE)
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        if self._proc is not None:
+            # apad makes the stream endless, so ffmpeg is always stopped here.
+            self._proc.kill()
+            self._proc.wait()
+            self._proc = None
+
+    def _read_bytes(self, nbytes: int) -> bytes:
+        assert self._proc is not None and self._proc.stdout is not None, "use as a context manager"
+        data = self._proc.stdout.read(nbytes)
+        if len(data) != nbytes:
+            raise RuntimeError(f"ffmpeg stopped decoding after {self.position} samples")
+        return data
+
+    def blocks(self, n: int, block_samples: int = 1 << 20) -> Iterator[np.ndarray]:
+        """Yield the next ``n`` timeline samples as float32 blocks."""
+        if n > 0 and self.position < self._lead:
+            # Leading silence before the stream's first sample.
+            k = min(n, self._lead - self.position)
+            yield np.zeros(k, dtype=np.float32)
+            self.position += k
+            n -= k
+        while n > 0:
+            k = min(n, block_samples)
+            yield np.frombuffer(self._read_bytes(k * BYTES_PER_SAMPLE), dtype="<f4")
+            self.position += k
+            n -= k
+
+    def skip(self, n: int) -> None:
+        """Discard the next ``n`` samples."""
+        for _ in self.blocks(n):
+            pass
+
+    def read_to_file(self, n: int, dest: Path) -> None:
+        """Write the next ``n`` samples to a raw ``.f32`` file (bounded memory)."""
+        with open(dest, "wb") as f:
+            for block in self.blocks(n):
+                f.write(block.tobytes())

@@ -102,26 +102,34 @@ def ffmpeg_cmd(*args: str) -> list[str]:
     return [find_binary("ffmpeg"), "-hide_banner", "-nostdin", "-y", *args]
 
 
-def run(cmd: Sequence[str], *, input_bytes: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+def run(
+    cmd: Sequence[str], *, input_bytes: bytes | None = None, timeout: float | None = None
+) -> subprocess.CompletedProcess[bytes]:
     """Run a command to completion, capturing stdout and stderr.
 
     Args:
         cmd: Argument list (never a shell string).
         input_bytes: Optional bytes to feed to the process's stdin.
+        timeout: Seconds to wait before giving up (None = no limit).
 
     Returns:
         The completed process; ``stdout``/``stderr`` are bytes.
 
     Raises:
         FFmpegError: If the process exits with a non-zero status.
+        TimeoutError: If ``timeout`` expires.
     """
-    proc = subprocess.run(
-        list(cmd),
-        input=input_bytes,
-        stdin=None if input_bytes is not None else subprocess.DEVNULL,
-        capture_output=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            list(cmd),
+            input=input_bytes,
+            stdin=None if input_bytes is not None else subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        raise TimeoutError(f"{Path(cmd[0]).name} did not finish within {timeout:g} s") from None
     if proc.returncode != 0:
         raise FFmpegError(cmd, proc.returncode, proc.stderr.decode("utf-8", "replace"))
     return proc
