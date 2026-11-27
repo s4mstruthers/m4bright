@@ -1,0 +1,31 @@
+# Tests the Python package and builds the macOS app on Apple Silicon.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python:
+    runs-on: macos-15   # Apple Silicon
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install ffmpeg
+        run: brew install ffmpeg
+      - name: Install m4bright
+        # NumPy's macOS arm64 wheels already use Apple Accelerate.
+        run: pip install -e ".[dev]"
+      - name: Run tests
+        # AI engine smoke tests skip themselves: no model weights in CI.
+        run: pytest -q
+
+  app:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the SwiftUI app
+        run: swift build -c release --package-path app

@@ -7,6 +7,7 @@
 # Environment:
 #   SIGN_IDENTITY     codesign identity (default: the first "Developer ID Application" in the keychain;
 #                     "-" for ad-hoc signing)
+#   NOTARY_KEYCHAIN   keychain holding that profile, if not the default one (used in CI)
 #   NOTARY_PROFILE    notarytool keychain profile (default: m4bright-notary). Create it once with:
 #                       xcrun notarytool store-credentials m4bright-notary --apple-id <id> --team-id <team>
 #   ENGINE_DIR        prebuilt engine (default: <build root>/engine; run scripts/build-engine.sh first)
@@ -124,7 +125,9 @@ if [[ $RELEASE == 1 ]]; then
     "${SIGN[@]}" "$DMG"
     if [[ "$IDENTITY" != "-" ]]; then
         echo "==> Notarizing (this takes a few minutes)"
-        xcrun notarytool submit "$DMG" --keychain-profile "${NOTARY_PROFILE:-m4bright-notary}" --wait
+        NOTARY_ARGS=(--keychain-profile "${NOTARY_PROFILE:-m4bright-notary}")
+        [[ -n "${NOTARY_KEYCHAIN:-}" ]] && NOTARY_ARGS+=(--keychain "$NOTARY_KEYCHAIN")
+        xcrun notarytool submit "$DMG" "${NOTARY_ARGS[@]}" --wait
         xcrun stapler staple "$DMG"
         spctl --assess --type open --context context:primary-signature -v "$DMG"
     fi
