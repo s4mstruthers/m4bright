@@ -27,6 +27,17 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# Resemble Enhance on Apple's MLX (code vendored; weights downloaded on first use).
+resemble = ["mlx>=0.20"]
+# ClearerVoice-Studio. Its published requirements pin numpy<2 and pull in
+# video tooling (OpenCV, scenedetect, torchvision) that speech enhancement
+# never imports, so install it with `--no-deps` plus this runtime set:
+#   pip install --no-deps clearvoice==0.1.2 && pip install "m4bright[clearvoice]"
+clearvoice = [
+    "torch>=2.6", "torchaudio>=2.6", "librosa>=0.10", "einops", "torchinfo",
+    "rotary_embedding_torch==0.8.3", "tqdm", "soundfile", "pydub", "joblib",
+    "huggingface_hub>=0.26", "yamlargparse", "scipy",
+]
 
 [project.scripts]
 m4bright = "m4bright.cli:app"
