@@ -1,0 +1,23 @@
+# Conda environment for m4bright development.
+#
+#   conda env create -f environment.yml
+#   conda activate m4bright
+#
+# ffmpeg is deliberately NOT installed from conda: m4bright prefers Homebrew's
+# ffmpeg (`brew install ffmpeg`) because it is built with Apple's AudioToolbox
+# AAC encoder (`aac_at`), which sounds better than ffmpeg's built-in `aac`.
+name: m4bright
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  - numpy
+  # Link NumPy against Apple's Accelerate framework instead of OpenBLAS, so
+  # vector maths (crossfades, RMS, resampling helpers) runs on Apple's
+  # hand-tuned AMX/NEON kernels.
+  - libblas=*=*accelerate
+  - pip:
+      # Installs m4bright itself in editable mode with the test tools.
+      # Add the engines you want, e.g. `pip install -e ".[resemble]"`.
+      - -e ".[dev]"
