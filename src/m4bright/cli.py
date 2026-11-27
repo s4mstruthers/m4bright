@@ -489,3 +489,11 @@ def check(
     console.print(f"Integrated loudness {loud.integrated_lufs:.1f} LUFS, loudness range {loud.loudness_range_lu:.1f} LU.")
     if not report.passed:
         raise typer.Exit(code=1)
+
+
+@app.command(hidden=True)
+def serve() -> None:
+    """Run the JSON-lines engine worker used by the macOS app."""
+    from m4bright.server import main as serve_main
+
+    serve_main()

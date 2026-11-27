@@ -564,7 +564,7 @@ class PreviewResult:
     """Files written by :func:`preview_excerpt`.
 
     Attributes:
-        before: The original excerpt (original rate and channels).
+        before: The original excerpt as the engine received it (mono, working rate).
         after: The enhanced excerpt (mono, engine output rate).
         start: Actual excerpt start in seconds.
         duration: Actual excerpt length in seconds.
@@ -654,13 +654,15 @@ def preview_excerpt(
     before = output_dir / f"{base} before.wav"
     after = output_dir / f"{base} after ({_preview_tag(engine, settings)}).wav"
 
-    container.extract_excerpt_wav(book, before, start, duration)
-
     settings.work_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=settings.work_root, prefix="preview-") as tmp:
         raw = Path(tmp) / "excerpt.f32"
         n = container.decode_to_raw(book, raw, sr, start=start, duration=duration)
         audio = container.open_raw(raw)
+        # "Before" is written from exactly the samples the engine receives
+        # (mono, working rate), so the two files line up sample for sample
+        # and an A/B switch compares like with like.
+        container.write_wav([np.asarray(audio)], sr, before)
         # Warm-up (not timed): compiles GPU kernels and reports the output rate.
         _, out_sr = engine.enhance(np.zeros(sr // 4, dtype=np.float32), sr)
         window = round(settings.window_seconds * sr)

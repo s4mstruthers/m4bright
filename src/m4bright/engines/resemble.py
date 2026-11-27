@@ -152,6 +152,34 @@ class ResembleEnhancer:
         self._model.lcfm.eval_tau = self.temperature
         self._mx = mx
 
+    def configure(self, strength: float | None = None, temperature: float | None = None,
+                  denoise_only: bool | None = None) -> None:
+        """Change settings of a loaded engine without reloading the weights.
+
+        Used by the app's tuning lab to render variants in quick succession.
+
+        Args:
+            strength: New denoiser strength (0–1), or None to keep.
+            temperature: New prior temperature (0–1), or None to keep.
+            denoise_only: New mode, or None to keep.
+
+        Raises:
+            ValueError: If a value is out of range.
+        """
+        if strength is not None:
+            if not 0.0 <= strength <= 1.0:
+                raise ValueError("strength must be between 0 and 1")
+            self.strength = float(strength)
+        if temperature is not None:
+            if not 0.0 <= temperature <= 1.0:
+                raise ValueError("temperature must be between 0 and 1")
+            self.temperature = float(temperature)
+        if denoise_only is not None:
+            self.denoise_only = bool(denoise_only)
+        if self._model is not None:
+            self._model.lambd = self.strength
+            self._model.lcfm.eval_tau = self.temperature
+
     def enhance(self, audio: np.ndarray, sr: int) -> tuple[np.ndarray, int]:
         """Enhance (or only denoise) one mono window at 44.1 kHz.
 
