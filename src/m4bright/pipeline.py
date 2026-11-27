@@ -23,7 +23,7 @@ from m4bright import __version__, container
 from m4bright.engines import Enhancer, create_engine
 from m4bright.probe import BookInfo, probe
 from m4bright.utils import mp4meta
-from m4bright.segment import chapter_spans, fit_length, scale_position
+from m4bright.segment import CrossfadeCurve, chapter_spans, enhance_span, scale_position
 from m4bright.verify import Expected, verify
 
 log = logging.getLogger(__name__)
@@ -44,6 +44,9 @@ class EnhanceSettings:
         output: Output path; None means ``<name>.enhanced.<ext>`` beside the input.
         keep_temp: Keep the work directory after success.
         work_root: Parent of the work directory.
+        window_seconds: Length of the windows fed to the engine.
+        overlap_seconds: Overlap between consecutive windows.
+        crossfade: Crossfade curve used in the overlaps.
     """
 
     engine: str = "resemble"
@@ -53,6 +56,9 @@ class EnhanceSettings:
     output: Path | None = None
     keep_temp: bool = False
     work_root: Path = DEFAULT_WORK_ROOT
+    window_seconds: float = 30.0
+    overlap_seconds: float = 0.5
+    crossfade: CrossfadeCurve = "equal_gain"
 
 
 @dataclass(frozen=True)
@@ -99,7 +105,8 @@ def job_key(source: Path, settings: EnhanceSettings) -> str:
     st = source.stat()
     ident = repr((
         str(source.resolve()), st.st_size, st.st_mtime_ns,
-        settings.engine, sorted(settings.engine_options.items()), __version__,
+        settings.engine, sorted(settings.engine_options.items()),
+        settings.window_seconds, settings.overlap_seconds, settings.crossfade, __version__,
     ))
     return hashlib.sha256(ident.encode()).hexdigest()[:16]
 
@@ -169,27 +176,30 @@ def enhance_file(source: Path, settings: EnhanceSettings, engine: Enhancer | Non
     audio = container.open_raw(raw_in)
     log.info("Decoded %d samples at %d Hz", total, sr)
 
-    # --- 3/4. Segment by chapter and enhance ----------------------------
-    spans = chapter_spans([c.start for c in out_meta.chapters], total, sr)
+    # --- 3/4. Segment by chapter, enhance window by window, stitch -------
+    # A short warm-up call tells us the engine's output rate before any
+    # output is allocated, and triggers one-off GPU kernel compilation so it
+    # does not distort the timing of the first real window.
+    _, out_sr = engine.enhance(np.zeros(sr // 4, dtype=np.float32), sr)
+    out_total = scale_position(total, sr, out_sr)
     raw_out = work / "enhanced.f32"
-    enhanced: np.memmap | None = None
-    out_sr = sr
+    enhanced = container.open_raw(raw_out, "w+", out_total)
+
+    window = round(settings.window_seconds * sr)
+    overlap = round(settings.overlap_seconds * sr)
+    spans = chapter_spans([c.start for c in out_meta.chapters], total, sr)
     for span in spans:
-        result, rate = engine.enhance(np.asarray(audio[span.start:span.end]), sr)
-        if enhanced is None:
-            # The output rate is only known after the first call.
-            out_sr = rate
-            enhanced = container.open_raw(raw_out, "w+", scale_position(total, sr, out_sr))
-        elif rate != out_sr:
-            raise RuntimeError(f"Engine changed output rate mid-book ({out_sr} -> {rate} Hz)")
-        o0, o1 = scale_position(span.start, sr, out_sr), scale_position(span.end, sr, out_sr)
-        enhanced[o0:o1] = fit_length(result.astype(np.float32, copy=False), o1 - o0)
+        pos = scale_position(span.start, sr, out_sr)
+        for block in enhance_span(audio, span, engine.enhance, sr, window=window, overlap=overlap,
+                                  curve=settings.crossfade):
+            enhanced[pos:pos + block.shape[0]] = block
+            pos += block.shape[0]
+        assert pos == scale_position(span.end, sr, out_sr), "chapter length mismatch"
 
     # --- 5. Length guarantee ---------------------------------------------
-    assert enhanced is not None
+    # Every chapter was checked above; check the whole book too.
+    assert sum(s.length for s in spans) == total
     enhanced.flush()
-    out_total = enhanced.shape[0]
-    assert out_total == scale_position(total, sr, out_sr), "enhanced audio length mismatch"
     del enhanced  # close the memory map before ffmpeg reads the file
 
     # --- 7. Encode + remux -----------------------------------------------
