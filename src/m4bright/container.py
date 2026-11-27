@@ -595,9 +595,12 @@ def encode(
         try:
             if not from_file:
                 assert proc.stdin is not None
-                for block in audio:  # type: ignore[union-attr]
-                    proc.stdin.write(np.ascontiguousarray(block, dtype="<f4").tobytes())
-                proc.stdin.close()
+                try:
+                    for block in audio:  # type: ignore[union-attr]
+                        proc.stdin.write(np.ascontiguousarray(block, dtype="<f4").tobytes())
+                    proc.stdin.close()
+                except BrokenPipeError:
+                    pass  # ffmpeg exited early; its log (raised below) says why
             proc.wait()
         except BaseException:
             proc.kill()  # e.g. Ctrl-C: do not leave a half-written ffmpeg behind
@@ -661,10 +664,13 @@ def write_audio(
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=log_file)
         try:
             assert proc.stdin is not None
-            for block in blocks:
-                proc.stdin.write(np.ascontiguousarray(block, dtype="<f4").tobytes())
-                total += len(block)
-            proc.stdin.close()
+            try:
+                for block in blocks:
+                    proc.stdin.write(np.ascontiguousarray(block, dtype="<f4").tobytes())
+                    total += len(block)
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass  # ffmpeg exited early; its log (raised below) says why
             proc.wait()
         except BaseException:
             proc.kill()

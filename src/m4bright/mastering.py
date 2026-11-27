@@ -270,6 +270,16 @@ def parse_loudnorm_json(log: str) -> LoudnormMeasurement:
     )
 
 
+#: Below this integrated loudness there is nothing meaningful to master
+#: (EBU R128's absolute gate is -70 LUFS: silence or near-silence).
+MIN_MASTERABLE_LUFS = -70.0
+
+
+def is_masterable(m: LoudnormMeasurement) -> bool:
+    """True if the measured audio is loud enough for loudness normalisation."""
+    return bool(np.isfinite(m.input_i)) and m.input_i > MIN_MASTERABLE_LUFS
+
+
 def loudnorm_apply_filters(preset: MasterPreset, m: LoudnormMeasurement, sample_rate: int) -> list[str]:
     """Filters for pass two: apply the correction measured in pass one.
 
@@ -284,13 +294,15 @@ def loudnorm_apply_filters(preset: MasterPreset, m: LoudnormMeasurement, sample_
     Returns:
         The filter chain as a list.
     """
-    # Silence measures as -inf/-70 LUFS; loudnorm then has nothing to do.
-    clamp = lambda v, lo: max(v, lo)  # noqa: E731 - tiny local helper
+    def clamp(v: float, lo: float, hi: float = 99.0) -> float:
+        """Keep a value finite and inside loudnorm's accepted range."""
+        return lo if not np.isfinite(v) else max(lo, min(hi, v))
+
     return [
         f"loudnorm=I={preset.integrated_lufs}:TP={preset.true_peak_dbtp}:LRA={preset.loudness_range_lu}:"
         f"measured_I={clamp(m.input_i, -99):.2f}:measured_TP={clamp(m.input_tp, -99):.2f}:"
-        f"measured_LRA={m.input_lra:.2f}:measured_thresh={clamp(m.input_thresh, -99):.2f}:"
-        f"offset={m.target_offset:.2f}:linear=true:print_format=summary",
+        f"measured_LRA={clamp(m.input_lra, 0):.2f}:measured_thresh={clamp(m.input_thresh, -99):.2f}:"
+        f"offset={clamp(m.target_offset, -99):.2f}:linear=true:print_format=summary",
         f"aresample={sample_rate}",
     ]
 
@@ -322,9 +334,12 @@ def measure_stream_for_loudnorm(blocks, sample_rate: int, preset: MasterPreset, 
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=log_file)
         try:
             assert proc.stdin is not None
-            for block in blocks:
-                proc.stdin.write(np.ascontiguousarray(block, dtype="<f4").tobytes())
-            proc.stdin.close()
+            try:
+                for block in blocks:
+                    proc.stdin.write(np.ascontiguousarray(block, dtype="<f4").tobytes())
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass  # ffmpeg exited early; its log (below) says why
             proc.wait()
         except BaseException:
             proc.kill()

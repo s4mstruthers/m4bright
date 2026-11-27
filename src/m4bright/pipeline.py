@@ -509,8 +509,12 @@ def _enhance_in(work, source, output, out_format, book, engine, sr, settings, re
         measured = mastering.measure_stream_for_loudnorm(
             (b for f in part_files for b in container.read_audio(f, out_sr)), out_sr, preset, pre_filters)
         log.info("Loudness before mastering: %.1f LUFS, %.1f dBTP", measured.input_i, measured.input_tp)
-        # Pass two happens inside the encoder.
-        pre_filters = pre_filters + mastering.loudnorm_apply_filters(preset, measured, out_sr)
+        if mastering.is_masterable(measured):
+            # Pass two happens inside the encoder.
+            pre_filters = pre_filters + mastering.loudnorm_apply_filters(preset, measured, out_sr)
+        else:
+            log.warning("Audio is silent or nearly silent (%.1f LUFS); skipping loudness mastering",
+                        measured.input_i)
         report(Progress("encode", done_seconds=total_seconds, total_seconds=total_seconds))
     meta_file = work / "output.ffmeta"
     meta_file.write_text(container.format_ffmetadata(out_meta), encoding="utf-8")

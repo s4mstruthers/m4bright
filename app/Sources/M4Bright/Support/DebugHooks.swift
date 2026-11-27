@@ -8,6 +8,8 @@
 //   "snapshot:<name>"  write the main window to <dir>/<name>.png
 //   "tab:<tune|enhance|chapters>"  switch the book tab
 //   "render"           render a sample with the current settings
+//   "mode:<enhance|denoise>"  change the selected book's mode
+//   "enhance"          start enhancing the selected book
 //   "side"             toggle the A/B player's side
 //   "resize:WxH"       resize the main window
 // The window is rendered by the app itself, so no screen-recording
@@ -48,6 +50,15 @@ enum DebugHooks {
             NotificationCenter.default.post(name: .debugTab, object: parts.dropFirst().first)
         case "render":
             if let id = library.selection { library.renderVariant(id) }
+        case "mode":
+            // "mode:denoise" / "mode:enhance"
+            if let id = library.selection, var settings = library.binding(for: id)?.settings,
+               let mode = TuningSettings.Mode(rawValue: parts.dropFirst().first ?? "") {
+                settings.mode = mode
+                library.setSettings(id, settings)
+            }
+        case "enhance":
+            if let id = library.selection { library.startEnhance(id) }
         case "side":
             player.switchSide()
         case "resize":

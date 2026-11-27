@@ -72,3 +72,35 @@ def test_enhance_with_acx_master_reports_compliance(tmp_path: Path) -> None:
 def test_unknown_preset() -> None:
     with pytest.raises(ValueError):
         mastering.check_compliance("x.wav", "loud")
+
+
+def test_silent_audio_is_not_mastered(tmp_path: Path) -> None:
+    """Silence measures -inf LUFS; mastering must skip it rather than fail."""
+    target = mastering.PRESETS["acx"]
+    measured = mastering.measure_stream_for_loudnorm([np.zeros(44100 * 3, dtype=np.float32)], 44100, target)
+    assert not mastering.is_masterable(measured)
+    # Even if called, the filter must contain only finite, in-range values.
+    chain = ",".join(mastering.loudnorm_apply_filters(target, measured, 44100))
+    assert "inf" not in chain and "nan" not in chain
+
+
+def test_enhance_silent_book_with_master(tmp_path: Path) -> None:
+    from m4bright.engines import IdentityEnhancer
+
+    class Silencer(IdentityEnhancer):
+        def enhance(self, audio, sr):  # noqa: ANN001, ANN201
+            return np.zeros_like(audio), sr
+
+    book = make_book(tmp_path / "src", duration=8.0)
+    settings = EnhanceSettings(engine="identity", output=tmp_path / "out.m4b", work_root=tmp_path / "w", master="acx")
+    result = enhance_file(book, settings, engine=Silencer())
+    assert result.output.exists()
+
+
+def test_ffmpeg_errors_are_reported_not_broken_pipe(tmp_path: Path) -> None:
+    from m4bright import container
+    from m4bright.utils.ffmpeg import FFmpegError
+
+    with pytest.raises(FFmpegError, match="loudnorm|offset|Invalid|Error"):
+        container.write_audio([np.zeros(44100 * 20, dtype=np.float32)] * 10, 44100, tmp_path / "x.wav",
+                              filters=["loudnorm=offset=inf"])
