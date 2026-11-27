@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import functools
 import platform
+import re
 import shutil
 import subprocess
 from collections.abc import Sequence
@@ -168,6 +169,33 @@ def best_aac_encoder() -> str:
         ``"aac_at"`` or ``"aac"``.
     """
     return "aac_at" if has_encoder("aac_at") else "aac"
+
+
+@functools.cache
+def aac_at_max_bitrate(sample_rate: int, channels: int) -> int | None:
+    """Ask AudioToolbox for the highest AAC bit rate it allows at this format.
+
+    Apple's encoder limits the bit rate by sample rate (for example 96 kbps
+    for 32 kHz mono) and, in constrained-VBR mode, fails outright instead of
+    clamping. The limits are not documented, so we measure them: encode 50 ms
+    of silence at an impossible bit rate in CBR mode and read the value
+    AudioToolbox says it is "changing to". The answer is cached.
+
+    Args:
+        sample_rate: Output sample rate.
+        channels: Output channel count.
+
+    Returns:
+        The maximum bit rate in bits/s, or None if no limit was reported.
+    """
+    cmd = ffmpeg_cmd(
+        "-f", "lavfi", "-i", f"anullsrc=r={sample_rate}:cl={'mono' if channels == 1 else 'stereo'}",
+        "-t", "0.05", "-af", "aresample=osf=s16", "-c:a", "aac_at",
+        "-aac_at_mode", "cbr", "-b:a", "10000000", "-f", "null", "-",
+    )
+    proc = subprocess.run(cmd, capture_output=True, check=False)
+    match = re.search(r"changing to (\d+)", proc.stderr.decode("utf-8", "replace"))
+    return int(match.group(1)) if match else None
 
 
 def is_apple_silicon() -> bool:

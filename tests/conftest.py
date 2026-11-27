@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from m4bright.utils.mp4meta import add_tags
+
 #: The chapter layout of the synthetic book: (start_ms, end_ms, title).
 #: Titles deliberately include ";", "=", "#", non-ASCII and emoji, which the
 #: FFMETADATA format has to escape correctly to survive a round trip.
@@ -32,6 +34,19 @@ TAGS = {
     "date": "2026",
     "comment": "Original comment",
 }
+
+#: Tags ffmpeg can read but not write (sort-order and freeform iTunes
+#: atoms), added to M4B fixtures with m4bright's own atom writer, as found in
+#: real Audible-derived books.
+EXTRA_MP4_TAGS = {
+    "sort_name": "Synthetic Book, The",
+    "sort_artist": "Narrator, Test",
+    "PUBLISHER": "Test Audio",
+    "LANGUAGE": "eng",
+}
+
+#: A stale gapless-playback tag that must NOT be copied to the output.
+STALE_MP4_TAGS = {"iTunSMPB": " 00000000 00000840 000001C0 0000000000041E00"}
 
 DURATION_S = 6.0
 SAMPLE_RATE = 44100
@@ -53,6 +68,7 @@ def make_book(
     directory: Path,
     *,
     name: str = "book.m4b",
+    duration: float = DURATION_S,
     channels: int = 1,
     sample_rate: int = SAMPLE_RATE,
     with_cover: bool = True,
@@ -63,6 +79,8 @@ def make_book(
     Args:
         directory: Where to write the file (and its helper files).
         name: Output file name; the extension picks the format.
+        duration: Length in seconds (chapters stay as in :data:`CHAPTERS`,
+            the last one running to the end).
         channels: 1 for mono, 2 for stereo (the right channel is a lower tone).
         sample_rate: Sample rate of the encoded audio.
         with_cover: Embed a PNG cover as an attached picture.
@@ -75,7 +93,9 @@ def make_book(
     meta = directory / f"{name}.ffmeta"
     lines = [";FFMETADATA1"] + [f"{k}={_ffmetadata_escape(v)}" for k, v in TAGS.items()]
     if with_chapters:
-        for start, end, title in CHAPTERS:
+        for i, (start, end, title) in enumerate(CHAPTERS):
+            if i == len(CHAPTERS) - 1:
+                end = round(duration * 1000)
             lines += ["", "[CHAPTER]", "TIMEBASE=1/1000", f"START={start}", f"END={end}",
                       f"title={_ffmetadata_escape(title)}"]
     meta.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -84,7 +104,7 @@ def make_book(
     tone = "0.3*sin(2*PI*220*t)+0.02*(random(0)*2-1)"
     expr = tone if channels == 1 else f"{tone}|0.3*sin(2*PI*165*t)+0.02*(random(1)*2-1)"
     cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-y",
-           "-f", "lavfi", "-i", f"aevalsrc={expr}:s={sample_rate}:d={DURATION_S}",
+           "-f", "lavfi", "-i", f"aevalsrc={expr}:s={sample_rate}:d={duration}",
            "-i", str(meta)]
 
     out = directory / name
@@ -111,6 +131,8 @@ def make_book(
     elif suffix == ".wav":
         cmd += ["-c:a", "pcm_s16le"]
     _run(cmd + [str(out)])
+    if suffix in {".m4b", ".m4a"}:
+        add_tags(out, {**EXTRA_MP4_TAGS, **STALE_MP4_TAGS})
     return out
 
 
