@@ -438,6 +438,8 @@ def output_format_for(path: Path) -> OutputFormat:
         # AudioToolbox's encoder only accepts 16-bit integer input.
         return OutputFormat("mp4", aac, True, brand=brand, sample_format="s16" if aac == "aac_at" else None)
     if suffix == ".mp3":
+        if not ffmpeg.has_encoder("libmp3lame"):
+            raise ValueError("This ffmpeg cannot write MP3 (no LAME encoder); use an .m4a or .m4b output instead.")
         return OutputFormat("mp3", "libmp3lame", True)
     if suffix == ".flac":
         return OutputFormat("flac", "flac", False, sample_format="s32")

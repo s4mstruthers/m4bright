@@ -100,3 +100,13 @@ def test_cancel_stops_a_job(synthetic_book: Path, tmp_path: Path) -> None:
     assert _result(replies, 10)["result"]["cancelled"] is True
     assert _result(replies, 9)["error"]["type"] == "Cancelled"
     assert not (tmp_path / "c.m4b").exists()
+
+
+def test_closing_stdin_finishes_queued_jobs(synthetic_book: Path, tmp_path: Path) -> None:
+    """A real worker process must answer every queued request before exiting."""
+    request = {"id": 1, "method": "preview", "params": {"path": str(synthetic_book), "start": 0, "duration": 2,
+                                                        "engine": "identity", "output_dir": str(tmp_path)}}
+    proc = subprocess.run([sys.executable, "-m", "m4bright", "serve"], input=json.dumps(request) + "\n",
+                          capture_output=True, text=True, timeout=120)
+    replies = [json.loads(line) for line in proc.stdout.splitlines()]
+    assert any(m["id"] == 1 and "result" in m for m in replies)

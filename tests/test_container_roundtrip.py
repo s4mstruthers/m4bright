@@ -172,6 +172,8 @@ def test_long_book_keeps_quicktime_chapter_track(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("suffix", [".mp3", ".flac", ".wav"])
 def test_plain_audio_inputs(tmp_path: Path, suffix: str) -> None:
+    if suffix == ".mp3" and not ffmpeg.has_encoder("libmp3lame"):
+        pytest.skip("this ffmpeg has no MP3 encoder (e.g. the app's LGPL build)")
     src = make_book(tmp_path / "src", name=f"plain{suffix}", with_cover=False, with_chapters=False)
     out = _enhance(src, default_output_path(src).with_name(f"x.enhanced{suffix}"), tmp_path)
     info = probe(out)

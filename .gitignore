@@ -7,3 +7,6 @@ dist/
 .DS_Store
 *.enhanced.m4b
 /scratch/
+app/.build/
+app/.swiftpm/
+*.dmg

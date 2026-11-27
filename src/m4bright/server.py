@@ -119,7 +119,9 @@ class Server:
             else:
                 self._cancel[rid] = threading.Event()
                 self._jobs.put({"id": rid, "method": method, "params": params})
+        # stdin closed: finish the queued jobs, then exit.
         self._jobs.put({"id": -1, "method": "__quit__", "params": {}})
+        worker.join()
 
     def _run_jobs(self) -> None:
         while True:

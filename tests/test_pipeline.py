@@ -165,3 +165,19 @@ def test_output_chapters_match_source_file(synthetic_book: Path, tmp_path: Path)
     for a, b in zip(probe(synthetic_book).chapters, result.output_info.chapters):
         assert b.start == pytest.approx(a.start, abs=0.001)
         assert b.title == a.title
+
+
+def test_concurrent_runs_of_the_same_job_are_refused(synthetic_book: Path, tmp_path: Path) -> None:
+    import fcntl
+
+    from m4bright.pipeline import JobInProgressError, make_work_dir
+
+    settings = _settings(tmp_path)
+    settings.window_seconds = 1.0
+    work = make_work_dir(synthetic_book, settings)
+    with open(work / ".lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(JobInProgressError):
+            enhance_file(synthetic_book, settings, engine=IdentityEnhancer())
+    # Once released, the job runs normally.
+    assert enhance_file(synthetic_book, settings, engine=IdentityEnhancer()).output.exists()

@@ -34,8 +34,11 @@ The weights are downloaded on first use, not distributed with m4bright.
 The command-line tool uses the system `ffmpeg`/`ffprobe` (e.g. from Homebrew),
 which is not distributed with m4bright.
 
-The macOS app bundles FFmpeg **built under the LGPL v2.1+** (conda-forge's
-`lgpl` build; no GPL components), dynamically linked and unmodified. FFmpeg is
-a trademark of Fabrice Bellard. Source code: https://ffmpeg.org/download.html
-and https://github.com/conda-forge/ffmpeg-feedstock. You may replace the
-bundled libraries under `m4bright.app/Contents/Resources/engine/lib`.
+The macOS app bundles `ffmpeg` and `ffprobe` executables built from the
+official, unmodified FFmpeg 9.0.2 source release under the **GNU LGPL v2.1 or
+later** (no GPL or non-free components). They are separate programs that
+m4bright runs as subprocesses. `scripts/build-ffmpeg.sh` reproduces them
+exactly (source URL, version and configure options are in the script); the
+source is available at https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz.
+FFmpeg is a trademark of Fabrice Bellard. LGPL text:
+https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html

@@ -202,6 +202,10 @@ MAX_PART_SECONDS = 15 * 60
 _CACHE_RATIO = 0.75
 
 
+class JobInProgressError(RuntimeError):
+    """Raised when the same book and settings are already being processed."""
+
+
 class InsufficientDiskSpaceError(RuntimeError):
     """Raised before starting when the work or output disk is too full."""
 
@@ -339,10 +343,10 @@ def enhance_file(
         ValueError: If the output would overwrite the input or the chapter
             selection is invalid.
         InsufficientDiskSpaceError: If the job cannot fit on disk.
+        JobInProgressError: If another process is running the same job.
         m4bright.verify.VerificationError: If the output fails verification.
         m4bright.utils.ffmpeg.FFmpegError: If an ffmpeg step fails.
     """
-    from fractions import Fraction
 
     report = on_progress or (lambda p: None)
     source = Path(source)
@@ -361,6 +365,19 @@ def enhance_file(
     settings = resolve_settings(settings, engine)
 
     work = make_work_dir(source, settings)
+    # One run per job: the CLI and the app compute the same work directory
+    # for the same book and settings, so a second run would redo (and race
+    # on) the same chapters. flock is released automatically if we crash.
+    import fcntl
+
+    lock = open(work / ".lock", "w")  # noqa: SIM115 - held for the whole run
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        raise JobInProgressError(
+            f"{source.name} is already being enhanced with these settings by another m4bright process."
+        ) from None
     log_handler = logging.FileHandler(work / "m4bright.log", encoding="utf-8")
     log_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root_logger = logging.getLogger("m4bright")
@@ -372,6 +389,7 @@ def enhance_file(
     finally:
         root_logger.removeHandler(log_handler)
         log_handler.close()
+        lock.close()
 
 
 def _enhance_in(work, source, output, out_format, book, engine, sr, settings, report):  # noqa: ANN001, ANN202, PLR0913
