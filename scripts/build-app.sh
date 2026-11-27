@@ -123,10 +123,17 @@ if [[ $RELEASE == 1 ]]; then
     ln -s /Applications "$STAGE/Applications"
     hdiutil create -quiet -volname "m4bright $VERSION" -srcfolder "$STAGE" -ov -format ULFO "$DMG"
     "${SIGN[@]}" "$DMG"
-    if [[ "$IDENTITY" != "-" ]]; then
+    NOTARY_ARGS=(--keychain-profile "${NOTARY_PROFILE:-m4bright-notary}")
+    [[ -n "${NOTARY_KEYCHAIN:-}" ]] && NOTARY_ARGS+=(--keychain "$NOTARY_KEYCHAIN")
+    if [[ "$IDENTITY" == "-" ]]; then
+        echo "    (ad-hoc signed: not notarizing)"
+    elif ! xcrun notarytool history "${NOTARY_ARGS[@]}" >/dev/null 2>&1; then
+        echo "    Notarization skipped: no notarytool credentials named '${NOTARY_PROFILE:-m4bright-notary}'."
+        echo "    Store them once with:"
+        echo "      xcrun notarytool store-credentials ${NOTARY_PROFILE:-m4bright-notary} --apple-id <Apple ID> --team-id <team ID>"
+        echo "    The DMG is signed; Macs that download it will warn until it is notarized."
+    else
         echo "==> Notarizing (this takes a few minutes)"
-        NOTARY_ARGS=(--keychain-profile "${NOTARY_PROFILE:-m4bright-notary}")
-        [[ -n "${NOTARY_KEYCHAIN:-}" ]] && NOTARY_ARGS+=(--keychain "$NOTARY_KEYCHAIN")
         xcrun notarytool submit "$DMG" "${NOTARY_ARGS[@]}" --wait
         xcrun stapler staple "$DMG"
         spctl --assess --type open --context context:primary-signature -v "$DMG"
