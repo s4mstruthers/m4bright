@@ -510,6 +510,11 @@ def build_encode_command(
     args += ["-map_metadata", "1", "-map_chapters", "1"]
 
     filters = list(pre_filters)
+    # Rebuild every timestamp from the running sample count. MP4 timing comes
+    # from packet timestamps, so a filter whose timestamps drift from its
+    # sample count would change the file's duration and the time of
+    # everything after the drift. With this, samples are the only truth.
+    filters.append(f"asetpts=N/{sample_rate}/TB")
     if channels > 1:
         # Duplicate the mono signal into every original channel.
         filters.append(f"pan={'stereo' if channels == 2 else f'{channels}c'}|"

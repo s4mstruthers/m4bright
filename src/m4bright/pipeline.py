@@ -512,7 +512,7 @@ def _enhance_in(work, source, output, out_format, book, engine, sr, settings, re
         log.info("Loudness before mastering: %.1f LUFS, %.1f dBTP", measured.input_i, measured.input_tp)
         if mastering.is_masterable(measured):
             # Pass two happens inside the encoder.
-            pre_filters = pre_filters + mastering.loudnorm_apply_filters(preset, measured, out_sr)
+            pre_filters = pre_filters + mastering.master_filters(preset, measured)
         else:
             log.warning("Audio is silent or nearly silent (%.1f LUFS); skipping loudness mastering",
                         measured.input_i)

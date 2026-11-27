@@ -34,7 +34,7 @@ DECODERS="aac,aac_latm,aac_at,mp3float,mp3,mp2float,flac,alac,wavpack,opus,vorbi
 ENCODERS="aac,aac_at,alac,flac,wavpack,pcm_s16le,pcm_s24le,pcm_f32le,png,mjpeg"
 DEMUXERS="mov,mp3,flac,wav,aac,ogg,wv,matroska,ffmetadata,image2,image_png_pipe,image_jpeg_pipe,pcm_f32le,pcm_s16le"
 MUXERS="mp4,ipod,mov,flac,wav,wv,ffmetadata,image2,null,pcm_f32le,pcm_s16le,adts"
-FILTERS="anullsrc,aevalsrc,sine,color,aresample,aformat,anull,pan,atrim,apad,adelay,loudnorm,ebur128,astats,volumedetect,treble,bass,lowpass,highpass,equalizer,volume,null,copy,format,scale"
+FILTERS="anullsrc,aevalsrc,sine,color,alimiter,asetpts,aresample,aformat,anull,pan,atrim,apad,adelay,loudnorm,ebur128,astats,volumedetect,treble,bass,lowpass,highpass,equalizer,volume,null,copy,format,scale"
 PARSERS="aac,aac_latm,mpegaudio,flac,opus,vorbis,ac3,mjpeg,png,wrapped_avframe"
 
 echo "==> Configuring (LGPL, static, audio only)"

@@ -40,10 +40,10 @@ def test_two_pass_hits_target(tmp_path: Path, preset: str) -> None:
     target = mastering.PRESETS[preset]
     measured = mastering.measure_stream_for_loudnorm([audio], sr, target)
     out = tmp_path / "out.wav"
-    container.write_audio([audio], sr, out, filters=mastering.loudnorm_apply_filters(target, measured, sr))
+    container.write_audio([audio], sr, out, filters=mastering.master_filters(target, measured))
     loud = mastering.measure_loudness(out)
     assert loud.integrated_lufs == pytest.approx(target.integrated_lufs, abs=1.0)
-    assert loud.true_peak_dbtp <= target.true_peak_dbtp + 0.3
+    assert loud.true_peak_dbtp <= target.true_peak_dbtp
 
 
 def test_noise_floor(tmp_path: Path) -> None:
@@ -80,7 +80,7 @@ def test_silent_audio_is_not_mastered(tmp_path: Path) -> None:
     measured = mastering.measure_stream_for_loudnorm([np.zeros(44100 * 3, dtype=np.float32)], 44100, target)
     assert not mastering.is_masterable(measured)
     # Even if called, the filter must contain only finite, in-range values.
-    chain = ",".join(mastering.loudnorm_apply_filters(target, measured, 44100))
+    chain = ",".join(mastering.master_filters(target, measured))
     assert "inf" not in chain and "nan" not in chain
 
 
@@ -104,3 +104,26 @@ def test_ffmpeg_errors_are_reported_not_broken_pipe(tmp_path: Path) -> None:
     with pytest.raises(FFmpegError, match="loudnorm|offset|Invalid|Error"):
         container.write_audio([np.zeros(44100 * 20, dtype=np.float32)] * 10, 44100, tmp_path / "x.wav",
                               filters=["loudnorm=offset=inf"])
+
+
+def test_mastering_is_sample_exact_and_in_place(tmp_path: Path) -> None:
+    """Gain + limiter must not add, drop or move a single sample."""
+    import subprocess
+
+    from m4bright import container
+
+    sr = 44100
+    audio = _speechlike(17.123, sr)
+    audio[int(5 * sr)] = 0.95  # a peak the limiter must catch
+    target = mastering.PRESETS["acx"]
+    measured = mastering.measure_stream_for_loudnorm([audio], sr, target)
+    out = tmp_path / "m.wav"
+    container.write_audio([audio], sr, out, filters=mastering.master_filters(target, measured))
+    y = np.frombuffer(subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-f", "f32le", "-"],
+                                     capture_output=True).stdout, "<f4")
+    assert len(y) == len(audio)
+    # No shift: the output is a scaled copy away from the limited peak.
+    a, b = audio[sr:4 * sr], y[sr:4 * sr]
+    lag = int(np.argmax(np.correlate(b, a[sr // 2: -sr // 2], "valid"))) - sr // 2
+    assert lag == 0
+    assert np.abs(y).max() <= 10 ** ((target.true_peak_dbtp - mastering.TRUE_PEAK_MARGIN_DB) / 20) + 1e-3

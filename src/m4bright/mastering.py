@@ -200,7 +200,7 @@ def treble_filters(choice: str, bandwidth: float | None = None) -> list[str]:
 
 
 # --------------------------------------------------------------------------
-# Loudness mastering presets (two-pass EBU R128 with ffmpeg's loudnorm)
+# Loudness mastering: measure with loudnorm (EBU R128), apply gain + limiter
 # --------------------------------------------------------------------------
 
 
@@ -212,9 +212,8 @@ class MasterPreset:
         name: Preset name.
         integrated_lufs: Target integrated loudness.
         true_peak_dbtp: Maximum true peak.
-        loudness_range_lu: loudnorm's LRA target. Set above typical speech
-            (5-10 LU) so loudnorm can use its *linear* mode, a single static
-            gain that leaves the narrator's dynamics untouched.
+        loudness_range_lu: LRA passed to loudnorm's measurement pass (it
+            does not change the measurement of integrated loudness or peak).
     """
 
     name: str
@@ -280,30 +279,42 @@ def is_masterable(m: LoudnormMeasurement) -> bool:
     return bool(np.isfinite(m.input_i)) and m.input_i > MIN_MASTERABLE_LUFS
 
 
-def loudnorm_apply_filters(preset: MasterPreset, m: LoudnormMeasurement, sample_rate: int) -> list[str]:
-    """Filters for pass two: apply the correction measured in pass one.
+#: Safety margin between the limiter's sample-peak ceiling and the preset's
+#: true-peak target: peaks between samples can exceed the sample peak by a
+#: few tenths of a dB on speech.
+TRUE_PEAK_MARGIN_DB = 0.5
 
-    loudnorm upsamples internally to 192 kHz (to catch true peaks), so its
-    output is resampled straight back to ``sample_rate``.
+#: The largest correction mastering will apply, either way.
+MAX_GAIN_DB = 30.0
+
+
+def master_filters(preset: MasterPreset, m: LoudnormMeasurement) -> list[str]:
+    """Filters for pass two: a static gain to the target, then a peak limiter.
+
+    Pass one measures with ``loudnorm`` (EBU R128). Applying the result with
+    ``loudnorm`` itself proved unreliable on long books: on a 6 h 45 min book
+    the encoded file came out 57 ms long, because loudnorm's output timing
+    (it works internally at 192 kHz) drifts from its sample count. A static
+    gain plus a delay-compensated lookahead limiter is sample-exact (verified
+    on that book at 1 h, 6.4 h and the end) and is also what audiobooks want:
+    one gain for the whole book, so the narrator's dynamics are untouched,
+    with only the rare peaks above the ceiling held down.
 
     Args:
         preset: The loudness target.
         m: Pass-one measurements.
-        sample_rate: The audio's sample rate.
 
     Returns:
         The filter chain as a list.
     """
-    def clamp(v: float, lo: float, hi: float = 99.0) -> float:
-        """Keep a value finite and inside loudnorm's accepted range."""
-        return lo if not np.isfinite(v) else max(lo, min(hi, v))
-
+    gain = preset.integrated_lufs - m.input_i if np.isfinite(m.input_i) else 0.0
+    gain = max(-MAX_GAIN_DB, min(MAX_GAIN_DB, gain))
+    ceiling = 10 ** ((preset.true_peak_dbtp - TRUE_PEAK_MARGIN_DB) / 20)
     return [
-        f"loudnorm=I={preset.integrated_lufs}:TP={preset.true_peak_dbtp}:LRA={preset.loudness_range_lu}:"
-        f"measured_I={clamp(m.input_i, -99):.2f}:measured_TP={clamp(m.input_tp, -99):.2f}:"
-        f"measured_LRA={clamp(m.input_lra, 0):.2f}:measured_thresh={clamp(m.input_thresh, -99):.2f}:"
-        f"offset={clamp(m.target_offset, -99):.2f}:linear=true:print_format=summary",
-        f"aresample={sample_rate}",
+        f"volume={gain:.2f}dB",
+        # level=0: no automatic make-up gain; latency=1: compensate the
+        # lookahead delay so the audio stays exactly in place.
+        f"alimiter=limit={ceiling:.4f}:attack=5:release=50:level=0:latency=1",
     ]
 
 
