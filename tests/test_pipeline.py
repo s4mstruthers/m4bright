@@ -35,7 +35,7 @@ class CountingEnhancer(IdentityEnhancer):
 
 def _settings(tmp_path: Path, **kw) -> EnhanceSettings:  # noqa: ANN003
     return EnhanceSettings(engine="identity", output=tmp_path / "out.m4b", work_root=tmp_path / "work",
-                           window_seconds=1.0, overlap_seconds=0.1, **kw)
+                           window_seconds=1.0, overlap_seconds=0.1, **{"master": "none", **kw})
 
 
 def test_resume_skips_finished_chapters(synthetic_book: Path, tmp_path: Path) -> None:

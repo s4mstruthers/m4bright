@@ -197,3 +197,255 @@ def treble_filters(choice: str, bandwidth: float | None = None) -> list[str]:
         f = round(bandwidth)
         return [f"lowpass=f={f}:p=2", f"lowpass=f={f}:p=2"]
     raise ValueError(f"Unknown treble setting {choice!r}; choose from {', '.join(TREBLE_CHOICES)}")
+
+
+# --------------------------------------------------------------------------
+# Loudness mastering presets (two-pass EBU R128 with ffmpeg's loudnorm)
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class MasterPreset:
+    """A loudness target.
+
+    Attributes:
+        name: Preset name.
+        integrated_lufs: Target integrated loudness.
+        true_peak_dbtp: Maximum true peak.
+        loudness_range_lu: loudnorm's LRA target. Set above typical speech
+            (5-10 LU) so loudnorm can use its *linear* mode, a single static
+            gain that leaves the narrator's dynamics untouched.
+    """
+
+    name: str
+    integrated_lufs: float
+    true_peak_dbtp: float
+    loudness_range_lu: float = 15.0
+
+
+#: ACX/Audible: RMS -23..-18 dB and peaks <= -3 dB. -20 LUFS sits in the
+#: middle of the RMS window for speech; compliance is verified afterwards.
+#: Podcast: the common -16 LUFS / -1.5 dBTP streaming target.
+PRESETS: dict[str, MasterPreset] = {
+    "acx": MasterPreset("acx", -20.0, -3.0),
+    "podcast": MasterPreset("podcast", -16.0, -1.5),
+}
+MASTER_CHOICES = ("acx", "podcast", "none")
+
+
+@dataclass(frozen=True)
+class LoudnormMeasurement:
+    """Values from loudnorm's first (measurement) pass, needed by pass two."""
+
+    input_i: float
+    input_tp: float
+    input_lra: float
+    input_thresh: float
+    target_offset: float
+
+
+def loudnorm_measure_filter(preset: MasterPreset) -> str:
+    """Filter for pass one: analyse only, and print the results as JSON."""
+    return (f"loudnorm=I={preset.integrated_lufs}:TP={preset.true_peak_dbtp}:"
+            f"LRA={preset.loudness_range_lu}:print_format=json")
+
+
+def parse_loudnorm_json(log: str) -> LoudnormMeasurement:
+    """Extract loudnorm's JSON summary from an ffmpeg log.
+
+    Raises:
+        ValueError: If no summary is found.
+    """
+    import json
+
+    start = log.rfind("{")
+    end = log.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("loudnorm did not print its measurements")
+    data = json.loads(log[start:end + 1])
+    return LoudnormMeasurement(
+        input_i=float(data["input_i"]), input_tp=float(data["input_tp"]),
+        input_lra=float(data["input_lra"]), input_thresh=float(data["input_thresh"]),
+        target_offset=float(data["target_offset"]),
+    )
+
+
+def loudnorm_apply_filters(preset: MasterPreset, m: LoudnormMeasurement, sample_rate: int) -> list[str]:
+    """Filters for pass two: apply the correction measured in pass one.
+
+    loudnorm upsamples internally to 192 kHz (to catch true peaks), so its
+    output is resampled straight back to ``sample_rate``.
+
+    Args:
+        preset: The loudness target.
+        m: Pass-one measurements.
+        sample_rate: The audio's sample rate.
+
+    Returns:
+        The filter chain as a list.
+    """
+    # Silence measures as -inf/-70 LUFS; loudnorm then has nothing to do.
+    clamp = lambda v, lo: max(v, lo)  # noqa: E731 - tiny local helper
+    return [
+        f"loudnorm=I={preset.integrated_lufs}:TP={preset.true_peak_dbtp}:LRA={preset.loudness_range_lu}:"
+        f"measured_I={clamp(m.input_i, -99):.2f}:measured_TP={clamp(m.input_tp, -99):.2f}:"
+        f"measured_LRA={m.input_lra:.2f}:measured_thresh={clamp(m.input_thresh, -99):.2f}:"
+        f"offset={m.target_offset:.2f}:linear=true:print_format=summary",
+        f"aresample={sample_rate}",
+    ]
+
+
+def measure_stream_for_loudnorm(blocks, sample_rate: int, preset: MasterPreset,  # noqa: ANN001
+                                pre_filters: list[str] | None = None) -> LoudnormMeasurement:
+    """Run loudnorm's measurement pass over streamed mono float32 audio.
+
+    Args:
+        blocks: Iterable of float32 arrays (e.g. the chapter caches).
+        sample_rate: Their sample rate.
+        preset: The loudness target.
+        pre_filters: Filters applied before measuring (e.g. treble), so the
+            measurement matches what pass two will process.
+
+    Returns:
+        The measurement.
+
+    Raises:
+        m4bright.utils.ffmpeg.FFmpegError: If ffmpeg fails.
+    """
+    import subprocess
+    import tempfile
+
+    chain = ",".join([*(pre_filters or []), loudnorm_measure_filter(preset)])
+    cmd = ffmpeg.ffmpeg_cmd("-f", "f32le", "-ar", str(sample_rate), "-ac", "1", "-i", "pipe:0",
+                            "-af", chain, "-f", "null", "-")
+    with tempfile.TemporaryFile() as log_file:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=log_file)
+        try:
+            assert proc.stdin is not None
+            for block in blocks:
+                proc.stdin.write(np.ascontiguousarray(block, dtype="<f4").tobytes())
+            proc.stdin.close()
+            proc.wait()
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+        log_file.seek(0)
+        log = log_file.read().decode("utf-8", "replace")
+    if proc.returncode != 0:
+        raise ffmpeg.FFmpegError(cmd, proc.returncode, log)
+    return parse_loudnorm_json(log)
+
+
+# --------------------------------------------------------------------------
+# Compliance checks (ACX / podcast)
+# --------------------------------------------------------------------------
+
+
+def noise_floor_dbfs(path: str | Path, *, frame_seconds: float = 0.1, percentile: float = 5.0) -> float:
+    """Estimate a recording's noise floor in dBFS RMS.
+
+    ACX asks for a noise floor (the level of "room tone" between words) no
+    higher than -60 dB RMS. We decode the file, compute the RMS of every
+    100 ms frame and take a low percentile: the quietest moments are the
+    pauses. Pure digital silence (below -110 dBFS, e.g. padding) is ignored
+    so it cannot hide real noise.
+
+    Args:
+        path: Audio file.
+        frame_seconds: Frame length for the RMS.
+        percentile: Which percentile of frame levels counts as the floor.
+
+    Returns:
+        Noise floor in dBFS (``-inf`` for a fully silent file).
+    """
+    import subprocess
+
+    from m4bright.probe import probe
+
+    # Measure at the file's own rate: resampling down would discard noise
+    # above the new Nyquist frequency and under-report the floor.
+    sr = probe(path).audio.sample_rate
+    frame = int(sr * frame_seconds)
+    cmd = ffmpeg.ffmpeg_cmd("-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", str(sr), "-f", "f32le", "pipe:1")
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    assert proc.stdout is not None
+    levels: list[np.ndarray] = []
+    leftover = np.zeros(0, dtype=np.float32)
+    while chunk := proc.stdout.read(frame * 4 * 600):  # ~1 minute per read
+        x = np.concatenate([leftover, np.frombuffer(chunk, dtype="<f4")])
+        n = len(x) // frame
+        frames = x[: n * frame].reshape(n, frame)
+        levels.append(10 * np.log10(np.einsum("ij,ij->i", frames, frames) / frame + 1e-30))
+        leftover = x[n * frame:]
+    proc.wait()
+    if proc.returncode != 0:
+        raise ffmpeg.FFmpegError(cmd, proc.returncode, "decode failed")
+    db = np.concatenate(levels) if levels else np.zeros(0)
+    db = db[db > -110]
+    return float(np.percentile(db, percentile)) if db.size else float("-inf")
+
+
+@dataclass(frozen=True)
+class Check:
+    """One compliance rule and whether it passed."""
+
+    name: str
+    value: float
+    unit: str
+    requirement: str
+    passed: bool
+
+
+@dataclass(frozen=True)
+class ComplianceReport:
+    """All checks for a preset."""
+
+    preset: str
+    checks: list[Check]
+    loudness: LoudnessReport
+    noise_floor: float
+
+    @property
+    def passed(self) -> bool:
+        """True if every check passed."""
+        return all(c.passed for c in self.checks)
+
+
+def check_compliance(path: str | Path, preset: str = "acx") -> ComplianceReport:
+    """Check a finished file against a preset's delivery requirements.
+
+    * ``acx``: RMS between -23 and -18 dB, peaks at most -3 dB (measured as
+      true peak, the stricter reading) and noise floor at most -60 dB RMS.
+    * ``podcast``: integrated loudness -16 LUFS ±1 LU and true peak at most
+      -1.5 dBTP.
+
+    Args:
+        path: The audio file.
+        preset: ``"acx"`` or ``"podcast"``.
+
+    Returns:
+        A :class:`ComplianceReport`.
+
+    Raises:
+        ValueError: For an unknown preset.
+    """
+    if preset not in PRESETS:
+        raise ValueError(f"Unknown preset {preset!r}; choose from {', '.join(PRESETS)}")
+    loud = measure_loudness(path)
+    floor = noise_floor_dbfs(path)
+    if preset == "acx":
+        checks = [
+            Check("RMS level", loud.rms_dbfs, "dB", "-23 to -18 dB", -23.0 <= loud.rms_dbfs <= -18.0),
+            Check("Peak level", loud.true_peak_dbtp, "dBTP", "at most -3 dB", loud.true_peak_dbtp <= -3.0),
+            Check("Noise floor", floor, "dB", "at most -60 dB", floor <= -60.0),
+        ]
+    else:
+        target = PRESETS[preset]
+        checks = [
+            Check("Integrated loudness", loud.integrated_lufs, "LUFS", f"{target.integrated_lufs:g} ±1 LU",
+                  abs(loud.integrated_lufs - target.integrated_lufs) <= 1.0),
+            Check("True peak", loud.true_peak_dbtp, "dBTP", f"at most {target.true_peak_dbtp:g} dBTP",
+                  loud.true_peak_dbtp <= target.true_peak_dbtp + 0.05),
+        ]
+    return ComplianceReport(preset, checks, loud, floor)

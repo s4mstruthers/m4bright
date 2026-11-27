@@ -54,6 +54,8 @@ class EnhanceSettings:
         treble: High-frequency control applied when encoding (see
             :func:`m4bright.mastering.treble_filters`). Not part of the cache
             key, so it can be changed without re-running the engine.
+        master: Loudness preset (``"acx"``, ``"podcast"`` or ``"none"``),
+            also applied at encode time.
     """
 
     engine: str = "resemble"
@@ -68,6 +70,7 @@ class EnhanceSettings:
     crossfade: CrossfadeCurve = "equal_gain"
     chapters: list[int] | None = None
     treble: str = "full"
+    master: str = "acx"
 
 
 @dataclass(frozen=True)
@@ -78,11 +81,13 @@ class EnhanceResult:
         output: The verified output file.
         work_dir: The work directory (deleted unless ``keep_temp``).
         output_info: Probe result of the output.
+        compliance: Loudness compliance of the output (None if not mastered).
     """
 
     output: Path
     work_dir: Path
     output_info: BookInfo
+    compliance: Any = None
 
 
 def resolve_settings(settings: EnhanceSettings, engine: Enhancer) -> EnhanceSettings:
@@ -164,7 +169,8 @@ class Progress:
     """A progress update from :func:`enhance_file` (for the CLI or the app).
 
     Attributes:
-        stage: ``"prepare"``, ``"enhance"``, ``"encode"``, ``"verify"`` or ``"done"``.
+        stage: ``"prepare"``, ``"enhance"``, ``"master"``, ``"encode"``,
+            ``"verify"``, ``"check"`` or ``"done"``.
         chapter: 1-based position of the current chapter among those processed.
         chapters: Number of chapters being processed.
         title: Current chapter title.
@@ -476,6 +482,18 @@ def _enhance_in(work, source, output, out_format, book, engine, sr, settings, re
     # --- 5/7. Encode + remux, streaming the cached chapters ---------------
     report(Progress("encode", done_seconds=total_seconds, total_seconds=total_seconds))
     pre_filters = _treble_filters_for(book, settings.treble, sr, work)
+    if settings.master != "none":
+        # --- 6. Mastering, pass one: measure the enhanced audio ----------
+        from m4bright import mastering
+
+        preset = mastering.PRESETS[settings.master]
+        report(Progress("master", done_seconds=total_seconds, total_seconds=total_seconds))
+        measured = mastering.measure_stream_for_loudnorm(
+            (b for f in part_files for b in container.read_audio(f, out_sr)), out_sr, preset, pre_filters)
+        log.info("Loudness before mastering: %.1f LUFS, %.1f dBTP", measured.input_i, measured.input_tp)
+        # Pass two happens inside the encoder.
+        pre_filters = pre_filters + mastering.loudnorm_apply_filters(preset, measured, out_sr)
+        report(Progress("encode", done_seconds=total_seconds, total_seconds=total_seconds))
     meta_file = work / "output.ffmeta"
     meta_file.write_text(container.format_ffmetadata(out_meta), encoding="utf-8")
     streamed = 0
@@ -521,10 +539,19 @@ def _enhance_in(work, source, output, out_format, book, engine, sr, settings, re
     os.replace(partial, output)
     log.info("Wrote and verified %s", output)
 
+    compliance = None
+    if settings.master != "none":
+        from m4bright.mastering import check_compliance
+
+        report(Progress("check", done_seconds=total_seconds, total_seconds=total_seconds))
+        compliance = check_compliance(output, settings.master)
+        for c in compliance.checks:
+            log.info("%s: %.1f %s (%s) %s", c.name, c.value, c.unit, c.requirement, "PASS" if c.passed else "FAIL")
+
     if not settings.keep_temp:
         shutil.rmtree(work, ignore_errors=True)
     report(Progress("done", done_seconds=total_seconds, total_seconds=total_seconds))
-    return EnhanceResult(output=output, work_dir=work, output_info=probe(output))
+    return EnhanceResult(output=output, work_dir=work, output_info=probe(output), compliance=compliance)
 
 
 # --------------------------------------------------------------------------

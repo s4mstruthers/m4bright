@@ -1,0 +1,74 @@
+"""Tests for loudness measurement, two-pass mastering and compliance checks."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from conftest import make_book
+from m4bright import mastering
+from m4bright.engines import IdentityEnhancer
+from m4bright.pipeline import EnhanceSettings, enhance_file
+
+
+def _speechlike(seconds: float, sr: int = 44100, level: float = 0.05) -> np.ndarray:
+    """Bursts of harmonic tone with pauses of faint noise, like narration."""
+    rng = np.random.default_rng(0)
+    t = np.arange(int(seconds * sr)) / sr
+    voice = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 8))
+    gate = (np.sin(2 * np.pi * 0.5 * t) > -0.2).astype(float)  # talk ~60% of the time
+    return (level * voice * gate + 1e-4 * rng.standard_normal(len(t))).astype(np.float32)
+
+
+def test_parse_loudnorm_json() -> None:
+    log = 'noise\n[Parsed_loudnorm_0 @ 0x1]\n{\n "input_i" : "-27.61", "input_tp" : "-4.47", "input_lra" : "18.06",' \
+          ' "input_thresh" : "-39.20", "target_offset" : "0.58"\n}\n'
+    m = mastering.parse_loudnorm_json(log)
+    assert (m.input_i, m.input_tp, m.target_offset) == (-27.61, -4.47, 0.58)
+    with pytest.raises(ValueError):
+        mastering.parse_loudnorm_json("no json here")
+
+
+@pytest.mark.parametrize("preset", ["acx", "podcast"])
+def test_two_pass_hits_target(tmp_path: Path, preset: str) -> None:
+    from m4bright import container
+
+    sr = 44100
+    audio = _speechlike(20.0, sr)
+    target = mastering.PRESETS[preset]
+    measured = mastering.measure_stream_for_loudnorm([audio], sr, target)
+    out = tmp_path / "out.wav"
+    container.write_audio([audio], sr, out, filters=mastering.loudnorm_apply_filters(target, measured, sr))
+    loud = mastering.measure_loudness(out)
+    assert loud.integrated_lufs == pytest.approx(target.integrated_lufs, abs=1.0)
+    assert loud.true_peak_dbtp <= target.true_peak_dbtp + 0.3
+
+
+def test_noise_floor(tmp_path: Path) -> None:
+    from m4bright import container
+
+    out = tmp_path / "n.wav"
+    audio = _speechlike(10.0)
+    container.write_audio([audio], 44100, out)
+    # Pauses hold 1e-4 RMS noise = -80 dBFS.
+    assert mastering.noise_floor_dbfs(out) == pytest.approx(-80, abs=3)
+
+
+def test_enhance_with_acx_master_reports_compliance(tmp_path: Path) -> None:
+    book = make_book(tmp_path / "src", duration=12.0)
+    settings = EnhanceSettings(engine="identity", output=tmp_path / "out.m4b", work_root=tmp_path / "w",
+                               master="acx")
+    result = enhance_file(book, settings, engine=IdentityEnhancer())
+    assert result.compliance is not None
+    rms = next(c for c in result.compliance.checks if c.name == "RMS level")
+    # A steady tone at -20 LUFS has an RMS close to -20 dB, inside ACX's window.
+    assert -23 <= rms.value <= -18
+    peak = next(c for c in result.compliance.checks if c.name == "Peak level")
+    assert peak.passed
+
+
+def test_unknown_preset() -> None:
+    with pytest.raises(ValueError):
+        mastering.check_compliance("x.wav", "loud")

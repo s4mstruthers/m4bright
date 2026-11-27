@@ -192,6 +192,26 @@ def _engine_options(engine: str, strength: float | None, denoise_only: bool,
     return options
 
 
+def _check_choice(value: str, choices: tuple[str, ...]) -> str:
+    """Validate an option against a fixed set of choices."""
+    if value not in choices:
+        raise typer.BadParameter(f"Use one of: {', '.join(choices)}")
+    return value
+
+
+def _render_compliance(report) -> None:  # noqa: ANN001 - mastering.ComplianceReport
+    """Print a compliance report as a pass/fail table."""
+    table = Table(title=f"{report.preset.upper()} check", title_justify="left")
+    table.add_column("Check")
+    table.add_column("Measured", justify="right")
+    table.add_column("Requirement")
+    table.add_column("Result")
+    for c in report.checks:
+        table.add_row(c.name, f"{c.value:.1f} {c.unit}", c.requirement,
+                      "[green]PASS[/]" if c.passed else "[red]FAIL[/]")
+    console.print(table)
+
+
 def _check_treble(value: str) -> str:
     """Validate ``--treble``."""
     from m4bright.mastering import TREBLE_CHOICES
@@ -357,6 +377,8 @@ def enhance(
                                              help="Generative 'creativity' 0-1 (resemble; default 0.2, lower = closer to the original)."),
     treble: str = typer.Option("full", "--treble", callback=_check_treble,
                                help="High frequencies added by the AI: full, soft (-10 dB) or off (cut at the original's bandwidth)."),
+    master: str = typer.Option("acx", "--master", callback=lambda v: _check_choice(v, ("acx", "podcast", "none")),
+                               help="Loudness mastering: acx (Audible), podcast or none."),
     bitrate: str | None = typer.Option(None, "--bitrate", help="Output bit rate, e.g. 128k (default: original or 128k, whichever is higher)."),
     chapters: str | None = typer.Option(None, "--chapters", help="Only these chapters, e.g. 1-3,7 (writes a short book)."),
     output: Path | None = typer.Option(None, "--output", "-o", dir_okay=False, help="Output file (default: <name>.enhanced.<ext> next to the input)."),
@@ -384,7 +406,7 @@ def enhance(
     _ensure_local(book)
     options = _engine_options(engine, strength, denoise_only, temperature)
     settings = EnhanceSettings(
-        engine=engine, engine_options=options, device=device, treble=treble,
+        engine=engine, engine_options=options, device=device, treble=treble, master=master,
         bitrate=parse_bitrate(bitrate) if bitrate else None,
         output=output, keep_temp=keep_temp,
         chapters=parse_chapter_selection(chapters) if chapters else None,
@@ -421,12 +443,14 @@ def enhance(
                                     completed=u.done_seconds - reused_seconds)
                     progress.update(chapter_task, completed=u.chapter_done, total=1.0,
                                     description=f"Ch {u.chapter}/{u.chapters}: {u.title[:40]}")
-                elif u.stage in ("encode", "verify"):
+                elif u.stage in ("master", "encode", "verify", "check"):
                     total_left = progress.tasks[overall].total or 0
                     progress.update(overall, completed=total_left)
                     progress.update(chapter_task, completed=0.0, total=None,
-                                    description="Encoding AAC and writing chapters" if u.stage == "encode"
-                                    else "Verifying chapters, tags and cover")
+                                    description={"master": "Measuring loudness for mastering",
+                                                 "encode": "Encoding AAC and writing chapters",
+                                                 "verify": "Verifying chapters, tags and cover",
+                                                 "check": "Checking loudness compliance"}[u.stage])
 
             result = enhance_file(book, settings, engine=loaded, on_progress=on_progress)
     except KeyboardInterrupt:
@@ -444,3 +468,24 @@ def enhance(
     console.print(f"  {format_duration(info.duration)} of audio, {len(info.chapters)} chapters, "
                   f"cover {'kept' if info.cover else 'none'}, verified. Took {format_duration(elapsed)}"
                   + (f" ({len(reused)} chapters reused from an earlier run)." if reused else "."))
+    if result.compliance is not None:
+        _render_compliance(result.compliance)
+
+
+@app.command()
+def check(
+    book: Path = typer.Argument(..., exists=True, dir_okay=False, help="Audio file to check."),
+    preset: str = typer.Option("acx", "--preset", "-p", callback=lambda v: _check_choice(v, ("acx", "podcast")),
+                               help="acx (Audible: RMS, peak, noise floor) or podcast (-16 LUFS)."),
+) -> None:
+    """Check loudness, peak and noise floor against ACX or podcast requirements."""
+    from m4bright.mastering import check_compliance
+
+    _ensure_local(book)
+    with console.status("Measuring (decodes the whole file)..."):
+        report = check_compliance(book, preset)
+    _render_compliance(report)
+    loud = report.loudness
+    console.print(f"Integrated loudness {loud.integrated_lufs:.1f} LUFS, loudness range {loud.loudness_range_lu:.1f} LU.")
+    if not report.passed:
+        raise typer.Exit(code=1)

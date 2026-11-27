@@ -24,6 +24,7 @@ from m4bright.verify import Expected, VerificationError, verify
 
 def _enhance(source: Path, out: Path, tmp_path: Path, **kwargs) -> Path:  # noqa: ANN003
     """Run the pipeline with the identity engine into ``out``."""
+    kwargs.setdefault("master", "none")
     settings = EnhanceSettings(engine="identity", output=out, work_root=tmp_path / "work", **kwargs)
     return enhance_file(source, settings, engine=IdentityEnhancer()).output
 
@@ -194,10 +195,11 @@ def test_input_is_never_modified(synthetic_book: Path, tmp_path: Path) -> None:
 
 
 def test_work_dir_removed_unless_keep_temp(synthetic_book: Path, tmp_path: Path) -> None:
-    settings = EnhanceSettings(engine="identity", output=tmp_path / "a.m4b", work_root=tmp_path / "w1")
+    settings = EnhanceSettings(engine="identity", output=tmp_path / "a.m4b", work_root=tmp_path / "w1", master="none")
     r = enhance_file(synthetic_book, settings, engine=IdentityEnhancer())
     assert not r.work_dir.exists()
-    settings = EnhanceSettings(engine="identity", output=tmp_path / "b.m4b", work_root=tmp_path / "w2", keep_temp=True)
+    settings = EnhanceSettings(engine="identity", output=tmp_path / "b.m4b", work_root=tmp_path / "w2", keep_temp=True,
+                               master="none")
     r = enhance_file(synthetic_book, settings, engine=IdentityEnhancer())
     assert (r.work_dir / "output.ffmeta").exists()
 
