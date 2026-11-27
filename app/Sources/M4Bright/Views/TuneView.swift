@@ -153,11 +153,16 @@ private struct SettingsCard: View {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
                     Picker("Engine", selection: binding.engine) {
-                        ForEach(TuningSettings.Engine.allCases) { Text($0.label).tag($0) }
+                        ForEach(TuningSettings.Engine.allCases) { engine in
+                            Text(engine.label).tag(engine)
+                                .selectionDisabled(!isInstalled(engine))
+                        }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    Text(settings.engine.blurb).font(.caption).foregroundStyle(.secondary)
+                    Text(isInstalled(settings.engine) ? settings.engine.blurb
+                         : "ClearVoice needs PyTorch and is available in the command-line version.")
+                        .font(.caption).foregroundStyle(.secondary)
                         .contentTransition(.opacity)
                 }
 
@@ -194,10 +199,15 @@ private struct SettingsCard: View {
                 }
                 .buttonStyle(GlowButtonStyle())
                 .keyboardShortcut("r")
-                .disabled(library.binding(for: bookID)?.info == nil)
+                .disabled(library.binding(for: bookID)?.info == nil || !isInstalled(settings.engine))
             }
             .animation(.smooth(duration: 0.25), value: settings)
         }
+    }
+
+    /// Whether the bundled engine includes an AI engine (ClearVoice is CLI-only).
+    private func isInstalled(_ engine: TuningSettings.Engine) -> Bool {
+        library.engineHello?.engines[engine.rawValue]?.installed ?? (engine == .resemble)
     }
 
     private var trebleHelp: String {

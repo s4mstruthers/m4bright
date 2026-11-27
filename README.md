@@ -26,7 +26,8 @@ Download `m4bright-<version>.dmg` from [Releases](../../releases), open it and d
 (Python, MLX, a minimal FFmpeg). The AI model (710 MB) downloads the first time you render a
 sample.
 
-Requires macOS 15 or later on Apple Silicon (M1 or newer).
+Requires macOS 15 or later on Apple Silicon (M1 or newer). The app includes the Resemble engine;
+the ClearVoice engine (which needs PyTorch) is available in the command-line version.
 
 ### The command-line tool
 

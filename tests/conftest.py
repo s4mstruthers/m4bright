@@ -9,12 +9,19 @@ cover stored as an ``attached_pic`` stream.
 
 from __future__ import annotations
 
+import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
 
 from m4bright.utils.mp4meta import add_tags
+
+# Keep every test (including worker subprocesses, which inherit the
+# environment) out of the user's real ~/Library/Caches/m4bright. This must be
+# set before m4bright.pipeline is imported, hence module level.
+os.environ["M4BRIGHT_WORK_ROOT"] = tempfile.mkdtemp(prefix="m4bright-test-work-")
 
 #: The chapter layout of the synthetic book: (start_ms, end_ms, title).
 #: Titles deliberately include ";", "=", "#", non-ASCII and emoji, which the

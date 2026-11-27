@@ -326,7 +326,9 @@ class Server:
 
 def _app_cache() -> Path:
     """Cache folder for the app's previews, covers and overviews."""
-    return Path.home() / "Library" / "Caches" / "m4bright" / "app"
+    from m4bright.pipeline import DEFAULT_WORK_ROOT
+
+    return DEFAULT_WORK_ROOT / "app"
 
 
 def _file_key(path: Path) -> str:

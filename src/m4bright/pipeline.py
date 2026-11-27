@@ -29,8 +29,9 @@ from m4bright.verify import Expected, verify
 
 log = logging.getLogger(__name__)
 
-#: Where work directories live by default.
-DEFAULT_WORK_ROOT = Path.home() / "Library" / "Caches" / "m4bright"
+#: Where work directories live by default (override with M4BRIGHT_WORK_ROOT,
+#: which the test suite uses to keep the real cache untouched).
+DEFAULT_WORK_ROOT = Path(os.environ.get("M4BRIGHT_WORK_ROOT") or Path.home() / "Library" / "Caches" / "m4bright")
 
 
 @dataclass
