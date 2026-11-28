@@ -127,3 +127,22 @@ def test_mastering_is_sample_exact_and_in_place(tmp_path: Path) -> None:
     lag = int(np.argmax(np.correlate(b, a[sr // 2: -sr // 2], "valid"))) - sr // 2
     assert lag == 0
     assert np.abs(y).max() <= 10 ** ((target.true_peak_dbtp - mastering.TRUE_PEAK_MARGIN_DB) / 20) + 1e-3
+
+
+def test_encoded_true_peak_meets_target(tmp_path: Path) -> None:
+    """The feedback loop must bring the *encoded* AAC under the peak target."""
+    from m4bright.engines import IdentityEnhancer
+
+    class Hot(IdentityEnhancer):
+        """Turns the fixture's tone into loud, peaky audio (worst case for AAC overshoot)."""
+
+        def enhance(self, audio, sr):  # noqa: ANN001, ANN201
+            t = np.arange(len(audio)) / sr
+            square = np.sign(np.sin(2 * np.pi * 180 * t)) * 0.9  # many sharp edges
+            return (square * (0.6 + 0.4 * np.sin(2 * np.pi * 0.5 * t))).astype(np.float32), sr
+
+    book = make_book(tmp_path / "src", duration=20.0)
+    settings = EnhanceSettings(engine="identity", output=tmp_path / "out.m4b", work_root=tmp_path / "w", master="acx")
+    result = enhance_file(book, settings, engine=Hot())
+    peak = next(c for c in result.compliance.checks if c.name == "Peak level")
+    assert peak.passed, f"encoded true peak {peak.value} dBTP"

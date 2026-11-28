@@ -500,7 +500,8 @@ def _enhance_in(work, source, output, out_format, book, engine, sr, settings, re
 
     # --- 5/7. Encode + remux, streaming the cached chapters ---------------
     report(Progress("encode", done_seconds=total_seconds, total_seconds=total_seconds))
-    pre_filters = _treble_filters_for(book, settings.treble, sr, work)
+    base_filters = _treble_filters_for(book, settings.treble, sr, work)
+    preset = measured = None
     if settings.master != "none":
         # --- 6. Mastering, pass one: measure the enhanced audio ----------
         from m4bright import mastering
@@ -508,42 +509,43 @@ def _enhance_in(work, source, output, out_format, book, engine, sr, settings, re
         preset = mastering.PRESETS[settings.master]
         report(Progress("master", done_seconds=total_seconds, total_seconds=total_seconds))
         measured = mastering.measure_stream_for_loudnorm(
-            (b for f in part_files for b in container.read_audio(f, out_sr)), out_sr, preset, pre_filters)
+            (b for f in part_files for b in container.read_audio(f, out_sr)), out_sr, preset, base_filters)
         log.info("Loudness before mastering: %.1f LUFS, %.1f dBTP", measured.input_i, measured.input_tp)
-        if mastering.is_masterable(measured):
-            # Pass two happens inside the encoder.
-            pre_filters = pre_filters + mastering.master_filters(preset, measured)
-        else:
+        if not mastering.is_masterable(measured):
             log.warning("Audio is silent or nearly silent (%.1f LUFS); skipping loudness mastering",
                         measured.input_i)
+            preset = measured = None
         report(Progress("encode", done_seconds=total_seconds, total_seconds=total_seconds))
     meta_file = work / "output.ffmeta"
     meta_file.write_text(container.format_ffmetadata(out_meta), encoding="utf-8")
-    streamed = 0
-
-    def cached_audio():  # noqa: ANN202 - generator of float32 blocks
-        nonlocal streamed
-        for f in part_files:
-            for block in container.read_audio(f, out_sr):
-                streamed += block.shape[0]
-                yield block
 
     # Write beside the destination under a hidden name, then rename: the
     # rename is atomic, so a crash never leaves a half-written book that
     # looks finished.
     partial = output.with_name(f".{output.stem}.partial{output.suffix}")
     output.parent.mkdir(parents=True, exist_ok=True)
-    try:
+
+    def encode_and_verify(filters: list[str]) -> None:
+        """Encode the cached chapters into ``partial``, add tags, verify."""
+        streamed = 0
+
+        def cached_audio():  # noqa: ANN202 - generator of float32 blocks
+            nonlocal streamed
+            for f in part_files:
+                for block in container.read_audio(f, out_sr):
+                    streamed += block.shape[0]
+                    yield block
+
         container.encode(
             cached_audio(), sample_rate=out_sr, metadata_file=meta_file, output=partial,
             channels=book.audio.channels, bitrate=bitrate, cover=cover, log_file=work / "encode.log",
-            pre_filters=pre_filters,
+            pre_filters=filters,
         )
         # Length guarantee: exactly the planned number of samples went in.
         if streamed != out_total:
             raise RuntimeError(f"Encoded {streamed} samples, expected {out_total}")
 
-        # --- 8. Verify ---------------------------------------------------
+        # --- 8. Verify -------------------------------------------------
         report(Progress("verify", done_seconds=total_seconds, total_seconds=total_seconds))
         out_info = probe(partial)
         if out_format.muxer == "mp4":
@@ -556,6 +558,31 @@ def _enhance_in(work, source, output, out_format, book, engine, sr, settings, re
                 out_info = probe(partial)
         expected = Expected(out_meta, duration=out_total / out_sr, has_cover=cover is not None)
         verify(out_info, expected, check_tags=output.suffix.lower() != ".wav")
+
+    try:
+        if preset is None:
+            encode_and_verify(base_filters)
+        else:
+            # --- 6b. Mastering, pass two, with a true-peak feedback loop ---
+            # Lossy encoding creates new peaks when the file is decoded (1-2
+            # dB on speech is common), so the limiter's ceiling is checked
+            # against the *encoded* file's true peak and lowered by the
+            # overshoot if needed. Each retry is a re-encode (about a minute
+            # for a long book); the AI step is never repeated.
+            from m4bright import mastering
+
+            ceiling = preset.true_peak_dbtp - mastering.TRUE_PEAK_MARGIN_DB
+            for attempt in range(1, mastering.MAX_PEAK_ATTEMPTS + 1):
+                encode_and_verify(base_filters + mastering.master_filters(preset, measured, ceiling))
+                if out_format.lossy is False:
+                    break  # lossless output: the limiter's ceiling holds exactly
+                report(Progress("check", done_seconds=total_seconds, total_seconds=total_seconds))
+                peak = mastering.measure_loudness(partial).true_peak_dbtp
+                log.info("Encoded true peak %.2f dBTP with limiter at %.2f dBFS (attempt %d)", peak, ceiling, attempt)
+                if peak <= preset.true_peak_dbtp or attempt == mastering.MAX_PEAK_ATTEMPTS:
+                    break
+                ceiling -= (peak - preset.true_peak_dbtp) + 0.2
+                report(Progress("encode", done_seconds=total_seconds, total_seconds=total_seconds))
     except BaseException:
         partial.unlink(missing_ok=True)
         raise

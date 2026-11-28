@@ -287,8 +287,11 @@ TRUE_PEAK_MARGIN_DB = 0.5
 #: The largest correction mastering will apply, either way.
 MAX_GAIN_DB = 30.0
 
+#: Encodes tried while bringing the encoded true peak under the target.
+MAX_PEAK_ATTEMPTS = 3
 
-def master_filters(preset: MasterPreset, m: LoudnormMeasurement) -> list[str]:
+
+def master_filters(preset: MasterPreset, m: LoudnormMeasurement, ceiling_db: float | None = None) -> list[str]:
     """Filters for pass two: a static gain to the target, then a peak limiter.
 
     Pass one measures with ``loudnorm`` (EBU R128). Applying the result with
@@ -303,13 +306,19 @@ def master_filters(preset: MasterPreset, m: LoudnormMeasurement) -> list[str]:
     Args:
         preset: The loudness target.
         m: Pass-one measurements.
+        ceiling_db: Limiter ceiling in dBFS; defaults to the preset's
+            true-peak target minus :data:`TRUE_PEAK_MARGIN_DB`. The pipeline
+            lowers it if the *encoded* file still overshoots (lossy AAC
+            creates new peaks when decoded).
 
     Returns:
         The filter chain as a list.
     """
     gain = preset.integrated_lufs - m.input_i if np.isfinite(m.input_i) else 0.0
     gain = max(-MAX_GAIN_DB, min(MAX_GAIN_DB, gain))
-    ceiling = 10 ** ((preset.true_peak_dbtp - TRUE_PEAK_MARGIN_DB) / 20)
+    if ceiling_db is None:
+        ceiling_db = preset.true_peak_dbtp - TRUE_PEAK_MARGIN_DB
+    ceiling = max(10 ** (ceiling_db / 20), 0.0625)  # alimiter's minimum limit
     return [
         f"volume={gain:.2f}dB",
         # level=0: no automatic make-up gain; latency=1: compensate the
